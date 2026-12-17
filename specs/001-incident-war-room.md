@@ -1,6 +1,6 @@
 # Spec 001: Incident War Room
 
-Status: Draft v1 (assumptions marked **[A]**, open questions marked **[Q]**)
+Status: Draft v1.1 (assumptions marked **[A]**, open questions marked **[Q]**)
 
 ## 1. Problem
 When production goes down, engineers must (1) coordinate people, (2) understand what is broken,
@@ -49,7 +49,19 @@ metrics ingestion. **[A]** Notifications are simulated by a copy-ready update dr
 ### US-5 Document
 - AC5.1 Timeline is append-only; no edit or delete endpoint exists.
 - AC5.2 Resolving sets `resolvedAt` and exposes a postmortem draft (markdown) with: summary, impact, duration, timeline, actions, blank root-cause and lessons sections.
-- AC5.3 Resolved incidents reject new status updates and role changes (409) but still accept action items completion and timeline notes. **[Q]** confirm with mentor/team.
+- AC5.3 **Decision (resolves former [Q]).** A resolved incident is a closed record. It still accepts only the work that happens after resolution:
+  - Accepted: timeline notes, completing an existing action, adding a new action item (follow-ups are carried into the postmortem, AC4.3).
+  - Rejected with 409 and no partial change: status updates, role changes, and edits to severity, impact or hypothesis (changing them would rewrite what the postmortem reports). Status transitions are already rejected by AC2.2.
+  - A PATCH on a resolved incident is rejected as a whole if it contains any of those fields.
+
+### US-6 Stakeholder read-only view (added in v1.1)
+Stakeholders get a link they can open without being able to change anything.
+- AC6.1 `GET /view/:id` serves a read-only HTML page for that incident. Unknown or malformed id returns 404. Any non-GET/HEAD method on `/view/...` returns 405.
+- AC6.2 The page is fed by `GET /api/incidents/:id/stakeholder` (404 if unknown). It returns only: id, title, severity, status, service[], impact, comms (name of Comms Lead), createdAt, resolvedAt, nextUpdateDue, overdue, and updates[] newest first (at, status, text).
+- AC6.3 The stakeholder payload never includes timeline, notes, hypothesis, actions, `roles.ic`/`roles.scribe`, or update `actor`. **[A]** These are internal working detail; stakeholders see only what the Comms Lead chose to publish.
+- AC6.4 The page has no forms, buttons or inputs. It shows next-update-due (or overdue, or resolved time) per AC3.3 and refreshes every 30 s. **[A]** Polling, not push.
+- AC6.5 The page escapes all interpolated values (SEC-7) and carries the security headers.
+- **[Q]** The view URL is protected only by the 8-char incident id, with no auth (see the auth [Q] below). Decide before any non-local deployment.
 
 ### Security requirements (added after security review)
 - SEC-1 Static files are served only from `public/`: traversal (`..`, encoded, backslash, NUL, `:`), directories and non-GET/HEAD methods are refused (404/405), never a crash.
@@ -70,6 +82,7 @@ POST /api/incidents · GET /api/incidents · GET /api/incidents/:id
 PATCH /api/incidents/:id (severity, impact, hypothesis, roles)
 POST /api/incidents/:id/status · /updates · /notes · /actions · POST /actions/:aid/done
 GET /api/incidents/:id/draft-update · GET /api/incidents/:id/postmortem
+GET /api/incidents/:id/stakeholder (AC6.2) · GET /view/:id (HTML page, AC6.1)
 
 ## 8. Quality bars
 Zero dependencies (Node built-ins only), JSON-file persistence, server-side validation, all times ISO-8601 UTC.

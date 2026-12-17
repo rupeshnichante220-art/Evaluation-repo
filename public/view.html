@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Incident status</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#1a1a1a}
+h1{font-size:1.4rem;margin:.2rem 0}.badge{display:inline-block;padding:.1rem .5rem;border-radius:4px;background:#eee;font-weight:600;font-size:.85rem}
+.card{border:1px solid #ddd;border-radius:8px;padding:1rem;margin:1rem 0}.muted{color:#666;font-size:.85rem}
+.warn{color:#b00020;font-weight:600}.ok{color:#0a6b2d;font-weight:600}
+</style></head><body>
+<!-- AC6.1-AC6.5: read-only stakeholder view. No forms or controls; data from GET /api/incidents/:id/stakeholder -->
+<p class="muted">Read-only stakeholder view · refreshes every 30 s</p>
+<div id="app">Loading…</div>
+<script>
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const id=location.pathname.split('/').pop();
+function render(i){
+  const next=i.status==='resolved'
+    ?`<span class="ok">Resolved at ${esc(i.resolvedAt)}</span>`
+    :i.overdue?`<span class="warn">Next update overdue (was due ${esc(i.nextUpdateDue)})</span>`
+    :`Next update by ${esc(i.nextUpdateDue)}`;
+  document.title=`[${i.severity}] ${i.title}`;
+  document.getElementById('app').innerHTML=`<h1>${esc(i.title)}</h1>
+<div><span class="badge">${esc(i.severity)}</span> <span class="badge">${esc(i.status)}</span></div>
+<div class="card"><div><b>Affected:</b> ${esc(i.service.join(', '))}</div>
+<div><b>Impact:</b> ${esc(i.impact||'Under assessment')}</div>
+<div><b>Contact (Comms Lead):</b> ${esc(i.comms||'not yet assigned')}</div>
+<div><b>Started:</b> ${esc(i.createdAt)}</div><div>${next}</div></div>
+<div class="card"><h3>Updates</h3>${i.updates.length?i.updates.map(u=>`<p><span class="muted">${esc(u.at)} · ${esc(u.status)}</span><br>${esc(u.text)}</p>`).join(''):'<p class="muted">No updates posted yet.</p>'}</div>`;
+}
+async function load(){
+  try{const r=await fetch('/api/incidents/'+encodeURIComponent(id)+'/stakeholder');
+    if(!r.ok)throw new Error(r.status);render(await r.json());}
+  catch(e){document.getElementById('app').textContent='Unable to load incident status. Retrying…';}
+}
+load();setInterval(load,30000);
+</script></body></html>

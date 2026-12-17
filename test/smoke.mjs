@@ -85,4 +85,37 @@ check('SEC-4 __proto__ keys do not pollute', s === 201 && ({}).polluted === unde
 // SEC-7 quotes survive storage verbatim (server stores raw; UI esc() must neutralise). Checked by evaluating the shipped esc().
 const html = (await raw('GET', '/'))[1]; const esc = new Function('return ' + html.match(/esc=(s=>.*?\]\)\);)/)[1].replace(/;$/, ''))();
 check('SEC-7 esc() neutralises quotes', esc('" autofocus onfocus="x') === '&quot; autofocus onfocus=&quot;x' && esc("'") === '&#39;');
+// ---- AC5.3 resolved-incident policy ----
+[s, r] = await call('POST', '', { title: 'closed', severity: 'SEV2', service: 's', impact: 'orig', ic: 'asha' });
+const id3 = r.id; await call('POST', `/${id3}/actions`, { title: 'Pre', owner: 'a' }); await call('POST', `/${id3}/status`, { status: 'identified' }); await call('POST', `/${id3}/status`, { status: 'resolved' });
+[s, r] = await call('POST', `/${id3}/notes`, { text: 'post-resolve note' }); check('AC5.3 note on resolved accepted', s === 201);
+[s, r] = await call('POST', `/${id3}/actions`, { title: 'Follow-up', owner: 'b' }); check('AC5.3 new action on resolved accepted', s === 201 && r.actions.length === 2);
+[s, r] = await call('POST', `/${id3}/actions/${r.actions[0].id}/done`, {}); check('AC5.3 complete action on resolved accepted', s === 200);
+for (const f of [{ severity: 'SEV1' }, { impact: 'new' }, { hypothesis: 'new' }]) { [s] = await call('PATCH', '/' + id3, f); check('AC5.3 resolved rejects PATCH ' + Object.keys(f)[0], s === 409); }
+[s, r] = await call('PATCH', '/' + id3, { severity: 'SEV1', impact: 'new' }); [s, r] = await call('GET', '/' + id3);
+check('AC5.3 rejected PATCH leaves severity/impact unchanged', r.severity === 'SEV2' && r.impact === 'orig');
+// ---- US-6 stakeholder read-only view ----
+[s, r] = await call('POST', '', { title: 'Stk <b>', severity: 'SEV1', service: 'api', impact: 'slow', ic: 'asha' });
+const id4 = r.id;
+await call('PATCH', '/' + id4, { actor: 'asha', hypothesis: 'SECRET-HYP', roles: { comms: 'ravi', scribe: 'SECRET-SCRIBE' } });
+await call('POST', `/${id4}/notes`, { text: 'SECRET-NOTE', actor: 'SECRET-ACTOR' });
+await call('POST', `/${id4}/actions`, { title: 'SECRET-ACTION', owner: 'o' });
+await call('POST', `/${id4}/updates`, { text: 'first', actor: 'SECRET-ACTOR' }); await call('POST', `/${id4}/updates`, { text: 'second', actor: 'SECRET-ACTOR' });
+[s, r] = await call('GET', `/${id4}/stakeholder`);
+check('AC6.2 stakeholder payload fields', s === 200 && ['id', 'title', 'severity', 'status', 'service', 'impact', 'comms', 'createdAt', 'resolvedAt', 'nextUpdateDue', 'overdue', 'updates'].every((k) => k in r) && r.comms === 'ravi');
+check('AC6.2 updates newest first', r.updates?.[0]?.text === 'second' && r.updates[1]?.text === 'first' && Object.keys(r.updates[0] ?? {}).sort().join() === 'at,status,text');
+check('AC6.3 no internal data leaked', !/SECRET|asha/.test(JSON.stringify(r)) && !('timeline' in r) && !('actions' in r) && !('roles' in r) && !('hypothesis' in r));
+[s] = await call('GET', '/nope/stakeholder'); check('AC6.2 unknown id -> 404', s === 404);
+[s] = await call('GET', '/constructor/stakeholder'); check('AC6.2 prototype-key id -> 404', s === 404);
+let pg; [s, pg, h] = await raw('GET', '/view/' + id4);
+check('AC6.1 /view/:id serves HTML', s === 200 && /text\/html/.test(h['content-type']) && pg.includes('stakeholder'));
+check('AC6.4 view has no form controls', !/<(form|input|button|textarea|select)\b/i.test(pg) && !/method\s*:\s*['"](POST|PATCH|PUT|DELETE)/i.test(pg));
+check('AC6.5 view has security headers', !!h['content-security-policy'] && h['x-content-type-options'] === 'nosniff' && h['x-frame-options'] === 'DENY');
+check('AC6.5 view escapes values', /esc=/.test(pg) && !pg.includes('SECRET'));
+[s] = await raw('GET', '/view/nope1234'); check('AC6.1 unknown view id -> 404', s === 404);
+[s] = await raw('GET', '/view/..%2fserver.js'); check('AC6.1 view traversal id -> 404', s === 404);
+[s] = await raw('GET', '/view/'); check('AC6.1 view without id -> 404', s === 404);
+for (const m of ['POST', 'PATCH', 'DELETE']) { [s] = await raw(m, '/view/' + id4, { headers: J, body: '{}' }); check(`AC6.1 ${m} /view/:id -> 405`, s === 405); }
+[s] = await call('POST', `/${id4}/status`, { status: 'identified' }); await call('POST', `/${id4}/status`, { status: 'resolved' });
+[s, r] = await call('GET', `/${id4}/stakeholder`); check('AC6.4 resolved: resolvedAt set, no next update', r.status === 'resolved' && r.resolvedAt && r.nextUpdateDue === null && r.overdue === false);
 console.log(fail ? `\n${fail} FAILED` : '\nALL PASSED'); process.exit(fail ? 1 : 0);

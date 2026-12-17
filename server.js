@@ -40,6 +40,12 @@ const view = (i) => {
   return { ...i, nextUpdateDue: i.status === 'resolved' ? null : due, overdue: i.status !== 'resolved' && Date.now() > Date.parse(due) };
 };
 
+function stakeholder(i) { // AC6.2/AC6.3: explicit allow-list, so new internal fields never leak by default
+  const v = view(i);
+  return { id: i.id, title: i.title, severity: i.severity, status: i.status, service: i.service, impact: i.impact, comms: i.roles.comms || '',
+    createdAt: i.createdAt, resolvedAt: i.resolvedAt, nextUpdateDue: v.nextUpdateDue, overdue: v.overdue,
+    updates: i.updates.map((u) => ({ at: u.at, status: u.status, text: u.text })).reverse() };
+}
 function draft(i) { // AC3.2
   const v = view(i); const lastAct = [...i.timeline].reverse().find((t) => t.type === 'action'); const open = i.actions.filter((a) => a.status === 'open');
   return `[${i.severity}] ${i.title}\nStatus: ${i.status.toUpperCase()}\nAffected: ${i.service.join(', ')}\nImpact: ${i.impact || 'Under assessment'}\nCurrent understanding: ${i.hypothesis || 'Investigating'}\nLast action: ${lastAct ? lastAct.text : 'none yet'}\nIn progress: ${open.length ? open.map((a) => `${a.title} (${a.owner})`).join('; ') : 'none'}\nNext update by: ${v.nextUpdateDue ? v.nextUpdateDue : 'n/a (resolved)'}`;
@@ -66,7 +72,8 @@ const routes = [
   ['GET', /^\/api\/incidents\/([\w-]+)$/, (b, m) => [200, view(get(m[1]))]],
   ['PATCH', /^\/api\/incidents\/([\w-]+)$/, (b, m) => { // AC1.3, AC2.1, AC2.3
     const i = get(m[1]); const who = b.actor;
-    if (b.roles && i.status === 'resolved') throw err(409, 'Incident is resolved: roles locked'); // AC5.3 (check before any mutation)
+    // AC5.3: a resolved incident is closed; reject the whole PATCH (before any mutation) if it touches a locked field
+    if (i.status === 'resolved' && ['roles', 'severity', 'impact', 'hypothesis'].some((k) => b[k] !== undefined)) throw err(409, 'Incident is resolved: roles, severity, impact and hypothesis are locked');
     if (b.severity !== undefined) {
       if (!validSev(b.severity)) throw err(400, 'Validation failed', { severity: 'invalid' });
       if (b.severity !== i.severity) { log(i, who, 'severity', `Severity ${i.severity} -> ${b.severity}`); i.severity = b.severity; }
@@ -101,6 +108,7 @@ const routes = [
     if (a.status === 'done') throw err(409, 'Already done');
     a.status = 'done'; log(i, b.actor, 'action', `Action done: ${a.title}`); save(); return [200, view(i)];
   }],
+  ['GET', /^\/api\/incidents\/([\w-]+)\/stakeholder$/, (b, m) => [200, stakeholder(get(m[1]))]], // AC6.2
   ['GET', /^\/api\/incidents\/([\w-]+)\/draft-update$/, (b, m) => [200, { text: draft(get(m[1])) }]],
   ['GET', /^\/api\/incidents\/([\w-]+)\/postmortem$/, (b, m) => [200, { markdown: postmortem(get(m[1])) }]],
 ];
@@ -130,6 +138,11 @@ const server = http.createServer((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'Method not allowed' }, { allow: 'GET, HEAD' });
     let rel; try { rel = decodeURIComponent(rawPath); } catch { return send(400, { error: 'Bad request' }); }
     if (rel === '/') rel = '/index.html';
+    if (rel.startsWith('/view/')) { // AC6.1: read-only stakeholder page; id must exist, page itself is static
+      const vm = rel.match(/^\/view\/([\w-]+)$/);
+      if (!vm || !incidents.some((x) => x.id === vm[1])) return send(404, { error: 'Not found' });
+      rel = '/view.html';
+    }
     if (/[\0\\:]/.test(rel)) return send(404, { error: 'Not found' }); // NUL, backslash, NTFS alternate streams / drive letters
     const f = path.resolve(PUB, '.' + rel);
     let ok = false; try { ok = f.startsWith(PUB + path.sep) && fs.statSync(f).isFile(); } catch { /* missing */ }
