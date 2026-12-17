@@ -118,4 +118,66 @@ check('AC6.5 view escapes values', /esc=/.test(pg) && !pg.includes('SECRET'));
 for (const m of ['POST', 'PATCH', 'DELETE']) { [s] = await raw(m, '/view/' + id4, { headers: J, body: '{}' }); check(`AC6.1 ${m} /view/:id -> 405`, s === 405); }
 [s] = await call('POST', `/${id4}/status`, { status: 'identified' }); await call('POST', `/${id4}/status`, { status: 'resolved' });
 [s, r] = await call('GET', `/${id4}/stakeholder`); check('AC6.4 resolved: resolvedAt set, no next update', r.status === 'resolved' && r.resolvedAt && r.nextUpdateDue === null && r.overdue === false);
+// ---- spec v1.2 changed criteria (D1-D5): AC1.4, AC3.1, AC3.3 clock, AC5.2 duration, SEC-8 ----
+import net from 'node:net'; import os from 'node:os';
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const near = (a, b, tol = 500) => Math.abs(Date.parse(a) - Date.parse(b) - 0) < tol; // ISO strings within tol ms
+const plus = (iso, min) => new Date(Date.parse(iso) + min * 60000).toISOString();
+// AC1.4 impactStartedAt
+[s, r] = await call('POST', '', { title: 'imp default', severity: 'SEV3', service: 's' });
+check('AC1.4 impactStartedAt defaults to createdAt', s === 201 && !!r.impactStartedAt && r.impactStartedAt === r.createdAt);
+const idI = r.id;
+const past = new Date(Date.now() - 90 * 60000).toISOString();
+[s, r] = await call('POST', '', { title: 'imp past', severity: 'SEV3', service: 's', impactStartedAt: past });
+check('AC1.4 explicit past impactStartedAt is kept', s === 201 && r.impactStartedAt === past);
+const idP = r.id;
+for (const [label, v] of [['future', new Date(Date.now() + 3600000).toISOString()], ['not a date', 'not-a-date'], ['number', 12345]]) {
+  [s, r] = await call('POST', '', { title: 'imp bad', severity: 'SEV3', service: 's', impactStartedAt: v });
+  check('AC1.4 ' + label + ' impactStartedAt -> 400 field error', s === 400 && !!r.fields?.impactStartedAt);
+}
+// AC5.2 duration is measured from impactStartedAt, not createdAt
+await call('POST', `/${idP}/status`, { status: 'identified' }); await call('POST', `/${idP}/status`, { status: 'resolved' });
+[s, r] = await call('GET', `/${idP}/postmortem`);
+check('AC5.2 duration computed from impactStartedAt (90 min)', s === 200 && r.markdown.includes('**Duration:** 90 min'));
+// AC3.3 clock stops on resolve
+[s, r] = await call('GET', '/' + idP);
+check('AC3.3 resolved: nextUpdateDue null, overdue false', r.nextUpdateDue === null && r.overdue === false);
+// AC3.1 update never changes status; server records the current status and ignores a body status
+[s, r] = await call('POST', `/${idI}/updates`, { text: 'u1', actor: 'ravi', status: 'resolved' });
+check('AC3.1 update with body status 201, incident status unchanged', s === 201 && r.status === 'investigating');
+check('AC3.1 update records status current when posted, body status ignored', r.updates?.[0]?.status === 'investigating');
+const u1at = r.updates?.[0]?.at;
+// AC3.3 clock from last update (SEV3 = 60 min)
+[s, r] = await call('GET', '/' + idI);
+check('AC3.3 clock starts at last update (SEV3 = 60 min)', near(r.nextUpdateDue, plus(u1at, 60)));
+// AC3.3 status transition does not reset the clock
+await call('POST', `/${idI}/status`, { status: 'identified' });
+[s, r] = await call('GET', '/' + idI);
+check('AC3.3 status transition does not reset clock', near(r.nextUpdateDue, plus(u1at, 60)));
+// AC3.3 severity change resets the clock to the change time with the new interval (SEV1 = 15 min)
+await sleep(1100);
+[s, r] = await call('PATCH', '/' + idI, { severity: 'SEV1', actor: 'asha' });
+const chAt = r.timeline.at(-1).at;
+[s, r] = await call('GET', '/' + idI);
+check('AC3.3 severity change resets clock (SEV1 = 15 min from change)', r.timeline.at(-1).type === 'severity' && near(r.nextUpdateDue, plus(chAt, 15)) && !near(r.nextUpdateDue, plus(u1at, 15)));
+// AC3.3 a later update takes over from the severity change
+await sleep(1100);
+[s, r] = await call('POST', `/${idI}/updates`, { text: 'u2', actor: 'ravi' });
+const u2at = r.updates.at(-1).at;
+[s, r] = await call('GET', '/' + idI);
+check('AC3.3 later update restarts clock', near(r.nextUpdateDue, plus(u2at, 15)) && !near(r.nextUpdateDue, plus(chAt, 15)));
+// AC3.3 severity change with no update: clock runs from the change, not createdAt
+[s, r] = await call('POST', '', { title: 'clock no update', severity: 'SEV3', service: 's' });
+const idN = r.id, createdN = r.createdAt;
+await sleep(1100);
+[s, r] = await call('PATCH', '/' + idN, { severity: 'SEV2', actor: 'asha' });
+const chN = r.timeline.at(-1).at;
+[s, r] = await call('GET', '/' + idN);
+check('AC3.3 no update: severity change resets clock (SEV2 = 30 min from change)', near(r.nextUpdateDue, plus(chN, 30)) && !near(r.nextUpdateDue, plus(createdN, 30)));
+// SEC-8 server is bound to 127.0.0.1 only
+const reach = (host) => new Promise((ok) => { const c = net.connect({ host, port: Number(U.port), timeout: 1500 }, () => { c.destroy(); ok(true); }); c.on('error', () => ok(false)); c.on('timeout', () => { c.destroy(); ok(false); }); });
+check('SEC-8 reachable on 127.0.0.1', await reach('127.0.0.1'));
+const lan = Object.values(os.networkInterfaces()).flat().find((n) => n && n.family === 'IPv4' && !n.internal);
+if (lan) check('SEC-8 not reachable on this machine\'s LAN address', !(await reach(lan.address)));
+else console.log('SKIP SEC-8 LAN check (no non-loopback IPv4 interface found)');
 console.log(fail ? `\n${fail} FAILED` : '\nALL PASSED'); process.exit(fail ? 1 : 0);
