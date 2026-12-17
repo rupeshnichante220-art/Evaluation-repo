@@ -8,10 +8,20 @@ import { fileURLToPath } from 'node:url';
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const DB = process.env.DB_FILE || path.join(__dir, 'data', 'incidents.json');
 fs.mkdirSync(path.dirname(DB), { recursive: true });
-let incidents = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : [];
-const save = () => fs.writeFileSync(DB, JSON.stringify(incidents, null, 2));
-
 const SEV = { SEV1: 15, SEV2: 30, SEV3: 60 }; // AC3.3 minutes between updates
+const STATUSES = ['investigating', 'identified', 'monitoring', 'resolved'];
+const isRec = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const validRecord = (i) => isRec(i) && typeof i.id === 'string' && /^[\w-]+$/.test(i.id) && typeof i.severity === 'string' && Object.hasOwn(SEV, i.severity)
+  && STATUSES.includes(i.status) && typeof i.title === 'string' && Array.isArray(i.service) && isRec(i.roles)
+  && ['timeline', 'updates', 'actions'].every((k) => Array.isArray(i[k])) && !Number.isNaN(Date.parse(i.createdAt));
+// SEC-6: records that fail validation (e.g. severity 'constructor' saved by an older version) are quarantined:
+// not served (they made GET /api/incidents return 500) and not deleted from the file.
+const loaded = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : [];
+if (!Array.isArray(loaded)) throw new Error(`${DB} must contain a JSON array`);
+const incidents = loaded.filter(validRecord); const quarantined = loaded.filter((x) => !validRecord(x));
+if (quarantined.length) console.warn(`WARNING: ${quarantined.length} invalid record(s) in ${DB} quarantined (kept in file, not served)`);
+const save = () => { const tmp = DB + '.tmp'; fs.writeFileSync(tmp, JSON.stringify([...incidents, ...quarantined], null, 2)); fs.renameSync(tmp, DB); }; // atomic replace
+
 const NEXT = { investigating: ['identified'], identified: ['monitoring', 'resolved'], monitoring: ['resolved'], resolved: [] }; // AC2.2 forward only (identified->resolved: see spec open question)
 const validSev = (v) => typeof v === 'string' && Object.hasOwn(SEV, v); // AC1.1/AC2.3: reject 'constructor' etc.
 const now = () => new Date().toISOString();
@@ -95,20 +105,62 @@ const routes = [
   ['GET', /^\/api\/incidents\/([\w-]+)\/postmortem$/, (b, m) => [200, { markdown: postmortem(get(m[1])) }]],
 ];
 
+const MAX_BODY = 64 * 1024; // SEC-3 request size cap (bytes)
+const MAX_STR = 2000, MAX_ITEMS = 50; // SEC-4 per-field caps
+const PUB = path.join(__dir, 'public');
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const SEC_HEADERS = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+  'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" }; // UI uses inline script/handlers, so 'unsafe-inline' remains
+
+function checkSizes(b) { // SEC-4: bound string length and array size, one nesting level (roles)
+  const f = {};
+  const chk = (k, v) => {
+    if (typeof v === 'string') { if (v.length > MAX_STR) f[k] = `max ${MAX_STR} characters`; }
+    else if (Array.isArray(v)) { if (v.length > MAX_ITEMS) f[k] = `max ${MAX_ITEMS} items`; else if (v.some((x) => typeof x === 'string' && x.length > MAX_STR)) f[k] = `items max ${MAX_STR} characters`; }
+  };
+  for (const [k, v] of Object.entries(b)) { if (isRec(v)) for (const [k2, v2] of Object.entries(v)) chk(`${k}.${k2}`, v2); else chk(k, v); }
+  if (Object.keys(f).length) throw err(400, 'Validation failed', f);
+}
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x'); const send = (c, o) => { res.writeHead(c, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
-  if (!url.pathname.startsWith('/api/')) { // static UI
-    const f = path.join(__dir, 'public', url.pathname === '/' ? 'index.html' : path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ''));
-    if (!f.startsWith(path.join(__dir, 'public')) || !fs.existsSync(f)) { res.writeHead(404); return res.end('Not found'); }
-    res.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html' : 'text/plain' }); return res.end(fs.readFileSync(f));
+  const send = (c, o, extra = {}) => { res.writeHead(c, { 'content-type': 'application/json', 'cache-control': 'no-store', ...SEC_HEADERS, ...extra }); res.end(JSON.stringify(o)); };
+  const rawPath = (req.url || '').split(/[?#]/)[0]; // no new URL(): odd request targets can make it throw and crash the process
+  if (!rawPath.startsWith('/')) return send(400, { error: 'Bad request' });
+  if (!rawPath.startsWith('/api/')) { // static UI, SEC-1
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'Method not allowed' }, { allow: 'GET, HEAD' });
+    let rel; try { rel = decodeURIComponent(rawPath); } catch { return send(400, { error: 'Bad request' }); }
+    if (rel === '/') rel = '/index.html';
+    if (/[\0\\:]/.test(rel)) return send(404, { error: 'Not found' }); // NUL, backslash, NTFS alternate streams / drive letters
+    const f = path.resolve(PUB, '.' + rel);
+    let ok = false; try { ok = f.startsWith(PUB + path.sep) && fs.statSync(f).isFile(); } catch { /* missing */ }
+    if (!ok) return send(404, { error: 'Not found' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(f).toLowerCase()] || 'application/octet-stream', ...SEC_HEADERS });
+    return res.end(req.method === 'HEAD' ? undefined : fs.readFileSync(f));
   }
-  let raw = ''; req.on('data', (d) => { raw += d; if (raw.length > 1e6) req.destroy(); });
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] || '')) { // SEC-5: forces a CORS preflight; blocks cross-site form / text-plain CSRF
+    req.resume(); return send(415, { error: 'Content-Type must be application/json' });
+  }
+  if (Number(req.headers['content-length']) > MAX_BODY) { req.resume(); return send(413, { error: 'Request body too large' }, { connection: 'close' }); }
+  const chunks = []; let size = 0, over = false;
+  req.on('data', (d) => { // SEC-3: cap also applies to chunked bodies
+    if (over) return; size += d.length;
+    if (size > MAX_BODY) { over = true; chunks.length = 0; send(413, { error: 'Request body too large' }, { connection: 'close' }); return; }
+    chunks.push(d);
+  });
   req.on('end', () => {
+    if (over) return;
     try {
-      const body = raw ? JSON.parse(raw) : {};
-      for (const [method, rx, fn] of routes) { const m = url.pathname.match(rx); if (m && req.method === method) { const [c, o] = fn(body, m); return send(c, o); } }
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw.trim() ? JSON.parse(raw) : {};
+      if (!isRec(body)) throw err(400, 'Body must be a JSON object'); // SEC-2: null / number / string / array
+      checkSizes(body);
+      for (const [method, rx, fn] of routes) { const m = rawPath.match(rx); if (m && req.method === method) { const [c, o] = fn(body, m); return send(c, o); } }
       send(404, { error: 'No such route' });
-    } catch (e) { send(e instanceof SyntaxError ? 400 : e.code || 500, { error: e.message, fields: e.fields }); }
+    } catch (e) {
+      if (e instanceof SyntaxError) return send(400, { error: 'Invalid JSON' });
+      if (Number.isInteger(e.code) && e.code >= 400 && e.code < 500) return send(e.code, { error: e.message, fields: e.fields }); // fs errors have string codes ('EACCES'); writeHead would throw
+      console.error(e); send(500, { error: 'Internal server error' }); // never leak internal messages
+    }
   });
 });
 const PORT = process.env.PORT || 4000;

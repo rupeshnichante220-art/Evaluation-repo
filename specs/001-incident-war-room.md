@@ -51,6 +51,16 @@ metrics ingestion. **[A]** Notifications are simulated by a copy-ready update dr
 - AC5.2 Resolving sets `resolvedAt` and exposes a postmortem draft (markdown) with: summary, impact, duration, timeline, actions, blank root-cause and lessons sections.
 - AC5.3 Resolved incidents reject new status updates and role changes (409) but still accept action items completion and timeline notes. **[Q]** confirm with mentor/team.
 
+### Security requirements (added after security review)
+- SEC-1 Static files are served only from `public/`: traversal (`..`, encoded, backslash, NUL, `:`), directories and non-GET/HEAD methods are refused (404/405), never a crash.
+- SEC-2 Request bodies must be a JSON object (else 400); malformed JSON is 400; unexpected server faults return a generic 500 and never crash the process or leak internal messages.
+- SEC-3 Request bodies over 64 KiB are rejected with 413.
+- SEC-4 Any string field over 2000 chars, or array over 50 items, is rejected with 400. Prototype keys (`constructor`, `__proto__`) are never treated as valid values.
+- SEC-5 State-changing API requests must send `Content-Type: application/json` (else 415), which blocks cross-site form CSRF. No CORS headers are sent.
+- SEC-6 Persisted records that fail validation at load are quarantined (not served, not deleted). Saves replace the data file atomically (temp file + rename) so a crash cannot leave a half-written file.
+- SEC-7 The UI escapes all interpolated values, including quotes, so stored input cannot break out of HTML attributes. Responses carry CSP, nosniff and frame-deny headers.
+- **[Q]** The API has no authentication and listens on all interfaces; `actor` is self-declared. Out of scope for v1; decide before any non-local deployment.
+
 ## 6. Data model
 Incident { id, title, severity, service[], impact, hypothesis, status, roles{ic,comms,scribe}, createdAt, resolvedAt,
   timeline[ {at, actor, type, text} ], updates[ {at, actor, status, text} ], actions[ {id, title, owner, status, due} ] }

@@ -57,4 +57,32 @@ await call('POST', `/${id2}/status`, { status: 'resolved' });
 [s] = await call('PATCH', '/' + id2, { impact: 'changed', roles: { ic: 'z' } });
 [s, r] = await call('GET', '/' + id2);
 check('AC5.3 rejected PATCH leaves no partial change', r.impact === '');
+// ---- security regression checks (SEC-*) ----
+import http from 'node:http'; import { execFileSync } from 'node:child_process';
+const U = new URL(B);
+const raw = (method, path, { headers = {}, body } = {}) => new Promise((ok) => { const rq = http.request({ host: U.hostname, port: U.port, method, path, headers }, (rs) => { let d = ''; rs.on('data', (c) => (d += c)); rs.on('end', () => ok([rs.statusCode, d, rs.headers])); }); rq.on('error', (e) => ok([0, String(e), {}])); if (body !== undefined) rq.write(body); rq.end(); });
+const J = { 'content-type': 'application/json' };
+for (const p of ['/..%2fserver.js', '/%2e%2e/server.js', '/..%5cserver.js', '/public/../server.js', '/%00', '/index.html::$DATA', '/../data/incidents.json', '/..']) { const [c, d] = await raw('GET', p); check('SEC-1 traversal blocked ' + p, (c === 404 || c === 400) && !d.includes('createServer')); }
+[s] = await raw('GET', '/'); check('SEC-1 index still served', s === 200);
+[s] = await raw('GET', '//['); check('SEC-1 odd request target does not crash', s !== 0);
+[s] = await raw('POST', '/', { headers: J, body: '{}' }); check('SEC-1 static POST -> 405', s === 405);
+let h; [s, , h] = await raw('GET', '/'); check('SEC-7 security headers', !!h['content-security-policy'] && h['x-content-type-options'] === 'nosniff' && h['x-frame-options'] === 'DENY');
+for (const bd of ['null', '5', '"str"', '[1]']) { [s] = await raw('POST', U.pathname, { headers: J, body: bd }); check('SEC-2 non-object body ' + bd + ' -> 400', s === 400); }
+[s] = await raw('PATCH', U.pathname + '/' + id2, { headers: J, body: 'null' }); check('SEC-2 PATCH null -> 400 not 500', s === 400);
+[s, r] = await raw('POST', U.pathname, { headers: J, body: '{bad' }); check('SEC-2 malformed JSON -> 400', s === 400);
+[s] = await raw('POST', U.pathname, { headers: { 'content-type': 'text/plain' }, body: '{"title":"t","severity":"SEV1","service":"s"}' }); check('SEC-5 text/plain POST -> 415', s === 415);
+[s] = await raw('POST', U.pathname, { body: '{}' }); check('SEC-5 missing content-type -> 415', s === 415);
+[s, , h] = await raw('GET', U.pathname); check('SEC-5 no CORS headers', !h['access-control-allow-origin']);
+[s] = await raw('POST', U.pathname, { headers: J, body: JSON.stringify({ title: 'a', severity: 'SEV1', service: 's', pad: 'x'.repeat(70000) }) }); check('SEC-3 oversize body -> 413', s === 413);
+[s, r] = await call('GET', ''); check('SEC-3 server alive after oversize', s === 200);
+[s, r] = await call('POST', '', { title: 'x'.repeat(2001), severity: 'SEV1', service: 's' }); check('SEC-4 over-long title -> 400', s === 400 && r.fields.title);
+[s, r] = await call('POST', '', { title: 't', severity: 'SEV1', service: Array(51).fill('s') }); check('SEC-4 too many services -> 400', s === 400 && r.fields.service);
+[s, r] = await call('PATCH', '/' + id2, { roles: { ic: 'y'.repeat(2001) } }); check('SEC-4 over-long nested role -> 400', s === 400 && r.fields['roles.ic']);
+[s] = await raw('POST', U.pathname, { headers: J, body: '{"title":"p","severity":"__proto__","service":"s"}' }); check('SEC-4 __proto__ severity -> 400', s === 400);
+[s, r] = await raw('POST', U.pathname, { headers: J, body: '{"title":"p","severity":"SEV3","service":"s","__proto__":{"polluted":1},"roles":{"__proto__":{"x":1}}}' });
+check('SEC-4 __proto__ keys do not pollute', s === 201 && ({}).polluted === undefined && JSON.parse(r).polluted === undefined);
+[s] = await call('POST', '/constructor/status', { status: 'resolved' }); check('SEC-4 prototype-key id -> 404', s === 404);
+// SEC-7 quotes survive storage verbatim (server stores raw; UI esc() must neutralise). Checked by evaluating the shipped esc().
+const html = (await raw('GET', '/'))[1]; const esc = new Function('return ' + html.match(/esc=(s=>.*?\]\)\);)/)[1].replace(/;$/, ''))();
+check('SEC-7 esc() neutralises quotes', esc('" autofocus onfocus="x') === '&quot; autofocus onfocus=&quot;x' && esc("'") === '&#39;');
 console.log(fail ? `\n${fail} FAILED` : '\nALL PASSED'); process.exit(fail ? 1 : 0);

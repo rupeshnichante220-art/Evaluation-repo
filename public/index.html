@@ -14,16 +14,16 @@ input,select,textarea,button{font:inherit;padding:6px;margin:2px 0;box-sizing:bo
 <div id="detail"><div class="card">Select or declare an incident.</div></div></main>
 <script>
 let cur=null,me=localStorage.me||'';
-const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(m,u,b){const r=await fetch('/api/incidents'+u,{method:m,headers:{'content-type':'application/json'},body:b?JSON.stringify({actor:me,...b}):undefined});const j=await r.json();if(!r.ok)throw j;return j}
-async function loadList(){const l=await api('GET','');$('list').innerHTML=l.map(i=>`<div class="inc" onclick="open_('${i.id}')"><span class="sev ${i.severity}">${i.severity}</span> ${esc(i.title)}<div class="t">${i.status}${i.overdue?' <span class="od">UPDATE OVERDUE</span>':''}</div></div>`).join('')||'<div class="t">None</div>'}
+async function loadList(){const l=await api('GET','');$('list').innerHTML=l.map(i=>`<div class="inc" onclick="open_('${esc(i.id)}')"><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span> ${esc(i.title)}<div class="t">${esc(i.status)}${i.overdue?' <span class="od">UPDATE OVERDUE</span>':''}</div></div>`).join('')||'<div class="t">None</div>'}
 async function declare(){try{me=$('ic').value||me;localStorage.me=me;const i=await api('POST','',{title:$('title').value,severity:$('sev').value,service:$('svc').value,impact:$('impact').value,ic:$('ic').value});$('e1').textContent='';await loadList();open_(i.id)}catch(e){$('e1').textContent=e.error+' '+JSON.stringify(e.fields||'')}}
 async function open_(id){cur=id;render(await api('GET','/'+id))}
 async function act(m,u,b){try{render(await api(m,'/'+cur+u,b));loadList()}catch(e){alert(e.error)}}
 async function render(i){
 const nexts={investigating:['identified'],identified:['monitoring','resolved'],monitoring:['resolved'],resolved:[]}[i.status];
-$('detail').innerHTML=`<div class="card"><h3><span class="sev ${i.severity}">${i.severity}</span> ${esc(i.title)} <span class="t">[${i.status}]</span></h3>
-<div class="t">Services: ${esc(i.service.join(', '))} · Next update due: ${i.nextUpdateDue||'—'} ${i.overdue?'<span class="od">OVERDUE</span>':''}</div>
+$('detail').innerHTML=`<div class="card"><h3><span class="sev ${i.severity}">${i.severity}</span> ${esc(i.title)} <span class="t">[${esc(i.status)}]</span></h3>
+<div class="t">Services: ${esc(i.service.join(', '))} · Next update due: ${esc(i.nextUpdateDue)||'—'} ${i.overdue?'<span class="od">OVERDUE</span>':''}</div>
 <div class="row"><div>IC<input id="r_ic" value="${esc(i.roles.ic)}"></div><div>Comms<input id="r_comms" value="${esc(i.roles.comms)}"></div><div>Scribe<input id="r_scribe" value="${esc(i.roles.scribe)}"></div></div>
 <button onclick="act('PATCH','',{roles:{ic:r_ic.value,comms:r_comms.value,scribe:r_scribe.value}})">Save roles</button>
 Severity <select id="sv" onchange="act('PATCH','',{severity:this.value})">${['SEV1','SEV2','SEV3'].map(s=>`<option ${s==i.severity?'selected':''}>${s}</option>`)}</select>
@@ -31,11 +31,11 @@ Severity <select id="sv" onchange="act('PATCH','',{severity:this.value})">${['SE
 <div>Current hypothesis<input id="hy" value="${esc(i.hypothesis)}" onchange="act('PATCH','',{hypothesis:this.value})"></div>
 <div>Move to: ${nexts.map(s=>`<button onclick="act('POST','/status',{status:'${s}'})">${s}</button>`).join(' ')||'(resolved)'}</div></div>
 <div class="card"><h3>Communicate</h3><textarea id="up" placeholder="Status update text"></textarea><button onclick="act('POST','/updates',{text:up.value})">Post update</button> <button onclick="draftIt()">Generate stakeholder draft</button><pre id="dr" style="display:none"></pre>
-${i.updates.slice().reverse().map(u=>`<div class="t">${u.at} ${esc(u.actor)} [${u.status}]</div><div>${esc(u.text)}</div>`).join('')}</div>
+${i.updates.slice().reverse().map(u=>`<div class="t">${esc(u.at)} ${esc(u.actor)} [${esc(u.status)}]</div><div>${esc(u.text)}</div>`).join('')}</div>
 <div class="card"><h3>Actions</h3><div class="row"><input id="at" placeholder="Action"><input id="ao" placeholder="Owner"><button onclick="act('POST','/actions',{title:at.value,owner:ao.value})">Add</button></div>
-${i.actions.map(a=>`<div>${a.status=='done'?'✅':'⬜'} ${esc(a.title)} <span class="t">(${esc(a.owner)})</span> ${a.status=='open'?`<button onclick="act('POST','/actions/${a.id}/done',{})">done</button>`:''}</div>`).join('')}</div>
+${i.actions.map(a=>`<div>${a.status=='done'?'✅':'⬜'} ${esc(a.title)} <span class="t">(${esc(a.owner)})</span> ${a.status=='open'?`<button onclick="act('POST','/actions/${esc(a.id)}/done',{})">done</button>`:''}</div>`).join('')}</div>
 <div class="card"><h3>Timeline</h3><div class="row"><input id="nt" placeholder="Add note (what we saw / tried)"><button onclick="act('POST','/notes',{text:nt.value})">Add</button></div>
-${i.timeline.slice().reverse().map(t=>`<div><span class="t">${t.at} · ${esc(t.actor)} · ${t.type}</span><br>${esc(t.text)}</div>`).join('')}</div>
+${i.timeline.slice().reverse().map(t=>`<div><span class="t">${esc(t.at)} · ${esc(t.actor)} · ${esc(t.type)}</span><br>${esc(t.text)}</div>`).join('')}</div>
 ${i.status=='resolved'?`<div class="card"><h3>Postmortem draft</h3><button onclick="pm()">Show</button><pre id="pm" style="display:none"></pre></div>`:''}`}
 async function draftIt(){const r=await api('GET','/'+cur+'/draft-update');$('dr').style.display='block';$('dr').textContent=r.text}
 async function pm(){const r=await api('GET','/'+cur+'/postmortem');$('pm').style.display='block';$('pm').textContent=r.markdown}
