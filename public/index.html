@@ -1,0 +1,43 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Incident War Room</title>
+<style>
+body{font:14px system-ui;margin:0;background:#f4f5f7;color:#172b4d}header{background:#172b4d;color:#fff;padding:12px 20px;font-size:18px}
+main{display:grid;grid-template-columns:300px 1fr;gap:16px;padding:16px}.card{background:#fff;border-radius:6px;padding:12px;margin-bottom:12px;box-shadow:0 1px 2px #0003}
+input,select,textarea,button{font:inherit;padding:6px;margin:2px 0;box-sizing:border-box}input,textarea,select{width:100%}button{cursor:pointer;background:#0052cc;color:#fff;border:0;border-radius:4px;padding:6px 12px}
+.sev{padding:1px 6px;border-radius:3px;color:#fff;font-weight:600}.SEV1{background:#de350b}.SEV2{background:#ff991f}.SEV3{background:#36b37e}
+.inc{cursor:pointer;padding:8px;border-bottom:1px solid #eee}.inc:hover{background:#eef}.od{color:#de350b;font-weight:700}pre{white-space:pre-wrap;background:#f4f5f7;padding:8px}
+.row{display:flex;gap:8px}.row>*{flex:1}.t{font-size:12px;color:#5e6c84}h3{margin:4px 0 8px}
+</style></head><body><header>🚨 Incident War Room</header>
+<main><div><div class="card"><h3>Declare incident</h3>
+<input id="title" placeholder="Title"><select id="sev"><option>SEV1</option><option selected>SEV2</option><option>SEV3</option></select>
+<input id="svc" placeholder="Affected service(s), comma separated"><input id="impact" placeholder="Customer impact"><input id="ic" placeholder="Incident commander (you)">
+<button onclick="declare()">Declare</button><div id="e1" class="od"></div></div><div class="card"><h3>Incidents</h3><div id="list"></div></div></div>
+<div id="detail"><div class="card">Select or declare an incident.</div></div></main>
+<script>
+let cur=null,me=localStorage.me||'';
+const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+async function api(m,u,b){const r=await fetch('/api/incidents'+u,{method:m,headers:{'content-type':'application/json'},body:b?JSON.stringify({actor:me,...b}):undefined});const j=await r.json();if(!r.ok)throw j;return j}
+async function loadList(){const l=await api('GET','');$('list').innerHTML=l.map(i=>`<div class="inc" onclick="open_('${i.id}')"><span class="sev ${i.severity}">${i.severity}</span> ${esc(i.title)}<div class="t">${i.status}${i.overdue?' <span class="od">UPDATE OVERDUE</span>':''}</div></div>`).join('')||'<div class="t">None</div>'}
+async function declare(){try{me=$('ic').value||me;localStorage.me=me;const i=await api('POST','',{title:$('title').value,severity:$('sev').value,service:$('svc').value,impact:$('impact').value,ic:$('ic').value});$('e1').textContent='';await loadList();open_(i.id)}catch(e){$('e1').textContent=e.error+' '+JSON.stringify(e.fields||'')}}
+async function open_(id){cur=id;render(await api('GET','/'+id))}
+async function act(m,u,b){try{render(await api(m,'/'+cur+u,b));loadList()}catch(e){alert(e.error)}}
+async function render(i){
+const nexts={investigating:['identified'],identified:['monitoring','resolved'],monitoring:['resolved','investigating'],resolved:[]}[i.status];
+$('detail').innerHTML=`<div class="card"><h3><span class="sev ${i.severity}">${i.severity}</span> ${esc(i.title)} <span class="t">[${i.status}]</span></h3>
+<div class="t">Services: ${esc(i.service.join(', '))} · Next update due: ${i.nextUpdateDue||'—'} ${i.overdue?'<span class="od">OVERDUE</span>':''}</div>
+<div class="row"><div>IC<input id="r_ic" value="${esc(i.roles.ic)}"></div><div>Comms<input id="r_comms" value="${esc(i.roles.comms)}"></div><div>Scribe<input id="r_scribe" value="${esc(i.roles.scribe)}"></div></div>
+<button onclick="act('PATCH','',{roles:{ic:r_ic.value,comms:r_comms.value,scribe:r_scribe.value}})">Save roles</button>
+Severity <select id="sv" onchange="act('PATCH','',{severity:this.value})">${['SEV1','SEV2','SEV3'].map(s=>`<option ${s==i.severity?'selected':''}>${s}</option>`)}</select>
+<div>Impact<input id="im" value="${esc(i.impact)}" onchange="act('PATCH','',{impact:this.value})"></div>
+<div>Current hypothesis<input id="hy" value="${esc(i.hypothesis)}" onchange="act('PATCH','',{hypothesis:this.value})"></div>
+<div>Move to: ${nexts.map(s=>`<button onclick="act('POST','/status',{status:'${s}'})">${s}</button>`).join(' ')||'(resolved)'}</div></div>
+<div class="card"><h3>Communicate</h3><textarea id="up" placeholder="Status update text"></textarea><button onclick="act('POST','/updates',{text:up.value})">Post update</button> <button onclick="draftIt()">Generate stakeholder draft</button><pre id="dr" style="display:none"></pre>
+${i.updates.slice().reverse().map(u=>`<div class="t">${u.at} ${esc(u.actor)} [${u.status}]</div><div>${esc(u.text)}</div>`).join('')}</div>
+<div class="card"><h3>Actions</h3><div class="row"><input id="at" placeholder="Action"><input id="ao" placeholder="Owner"><button onclick="act('POST','/actions',{title:at.value,owner:ao.value})">Add</button></div>
+${i.actions.map(a=>`<div>${a.status=='done'?'✅':'⬜'} ${esc(a.title)} <span class="t">(${esc(a.owner)})</span> ${a.status=='open'?`<button onclick="act('POST','/actions/${a.id}/done',{})">done</button>`:''}</div>`).join('')}</div>
+<div class="card"><h3>Timeline</h3><div class="row"><input id="nt" placeholder="Add note (what we saw / tried)"><button onclick="act('POST','/notes',{text:nt.value})">Add</button></div>
+${i.timeline.slice().reverse().map(t=>`<div><span class="t">${t.at} · ${esc(t.actor)} · ${t.type}</span><br>${esc(t.text)}</div>`).join('')}</div>
+${i.status=='resolved'?`<div class="card"><h3>Postmortem draft</h3><button onclick="pm()">Show</button><pre id="pm" style="display:none"></pre></div>`:''}`}
+async function draftIt(){const r=await api('GET','/'+cur+'/draft-update');$('dr').style.display='block';$('dr').textContent=r.text}
+async function pm(){const r=await api('GET','/'+cur+'/postmortem');$('pm').style.display='block';$('pm').textContent=r.markdown}
+loadList();setInterval(()=>{loadList();},30000);
+</script></body></html>
