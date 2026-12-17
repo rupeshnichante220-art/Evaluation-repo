@@ -12,7 +12,8 @@ let incidents = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : []
 const save = () => fs.writeFileSync(DB, JSON.stringify(incidents, null, 2));
 
 const SEV = { SEV1: 15, SEV2: 30, SEV3: 60 }; // AC3.3 minutes between updates
-const NEXT = { investigating: ['identified'], identified: ['monitoring', 'resolved'], monitoring: ['resolved', 'investigating'], resolved: [] }; // AC2.2
+const NEXT = { investigating: ['identified'], identified: ['monitoring', 'resolved'], monitoring: ['resolved'], resolved: [] }; // AC2.2 forward only (identified->resolved: see spec open question)
+const validSev = (v) => typeof v === 'string' && Object.hasOwn(SEV, v); // AC1.1/AC2.3: reject 'constructor' etc.
 const now = () => new Date().toISOString();
 const err = (code, message, fields) => Object.assign(new Error(message), { code, fields });
 const clean = (s) => (typeof s === 'string' ? s.trim() : '');
@@ -30,8 +31,8 @@ const view = (i) => {
 };
 
 function draft(i) { // AC3.2
-  const v = view(i); const open = i.actions.filter((a) => a.status === 'open');
-  return `[${i.severity}] ${i.title}\nStatus: ${i.status.toUpperCase()}\nAffected: ${i.service.join(', ')}\nImpact: ${i.impact || 'Under assessment'}\nCurrent understanding: ${i.hypothesis || 'Investigating'}\nIn progress: ${open.length ? open.map((a) => `${a.title} (${a.owner})`).join('; ') : 'none'}\nNext update by: ${v.nextUpdateDue ? v.nextUpdateDue : 'n/a (resolved)'}`;
+  const v = view(i); const lastAct = [...i.timeline].reverse().find((t) => t.type === 'action'); const open = i.actions.filter((a) => a.status === 'open');
+  return `[${i.severity}] ${i.title}\nStatus: ${i.status.toUpperCase()}\nAffected: ${i.service.join(', ')}\nImpact: ${i.impact || 'Under assessment'}\nCurrent understanding: ${i.hypothesis || 'Investigating'}\nLast action: ${lastAct ? lastAct.text : 'none yet'}\nIn progress: ${open.length ? open.map((a) => `${a.title} (${a.owner})`).join('; ') : 'none'}\nNext update by: ${v.nextUpdateDue ? v.nextUpdateDue : 'n/a (resolved)'}`;
 }
 function postmortem(i) { // AC5.2
   if (i.status !== 'resolved') throw err(409, 'Postmortem available after resolve');
@@ -41,9 +42,12 @@ function postmortem(i) { // AC5.2
 
 const routes = [
   ['POST', /^\/api\/incidents$/, (b) => { // AC1.1, AC1.2
-    required(b, ['title', 'severity', 'service']);
-    if (!SEV[b.severity]) throw err(400, 'Validation failed', { severity: 'must be SEV1, SEV2 or SEV3' });
-    const services = (Array.isArray(b.service) ? b.service : String(b.service).split(',')).map(clean).filter(Boolean);
+    required(b, ['title', 'severity']);
+    const services = (Array.isArray(b.service) ? b.service : String(b.service ?? '').split(',')).map(clean).filter(Boolean);
+    const f = {};
+    if (!validSev(b.severity)) f.severity = 'must be SEV1, SEV2 or SEV3';
+    if (!services.length) f.service = 'required';
+    if (Object.keys(f).length) throw err(400, 'Validation failed', f);
     const inc = { id: crypto.randomUUID().slice(0, 8), title: clean(b.title), severity: b.severity, service: services, impact: clean(b.impact), hypothesis: '', status: 'investigating', roles: { ic: clean(b.ic), comms: '', scribe: '' }, createdAt: now(), resolvedAt: null, timeline: [], updates: [], actions: [] };
     log(inc, b.ic, 'declared', `Incident declared (${inc.severity}): ${inc.title}`);
     incidents.push(inc); save(); return [201, view(inc)];
@@ -52,8 +56,9 @@ const routes = [
   ['GET', /^\/api\/incidents\/([\w-]+)$/, (b, m) => [200, view(get(m[1]))]],
   ['PATCH', /^\/api\/incidents\/([\w-]+)$/, (b, m) => { // AC1.3, AC2.1, AC2.3
     const i = get(m[1]); const who = b.actor;
+    if (b.roles && i.status === 'resolved') throw err(409, 'Incident is resolved: roles locked'); // AC5.3 (check before any mutation)
     if (b.severity !== undefined) {
-      if (!SEV[b.severity]) throw err(400, 'Validation failed', { severity: 'invalid' });
+      if (!validSev(b.severity)) throw err(400, 'Validation failed', { severity: 'invalid' });
       if (b.severity !== i.severity) { log(i, who, 'severity', `Severity ${i.severity} -> ${b.severity}`); i.severity = b.severity; }
     }
     for (const k of ['impact', 'hypothesis']) if (b[k] !== undefined && clean(b[k]) !== i[k]) { i[k] = clean(b[k]); log(i, who, k, `${k} updated: ${i[k]}`); }

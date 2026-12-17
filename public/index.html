@@ -21,7 +21,7 @@ async function declare(){try{me=$('ic').value||me;localStorage.me=me;const i=awa
 async function open_(id){cur=id;render(await api('GET','/'+id))}
 async function act(m,u,b){try{render(await api(m,'/'+cur+u,b));loadList()}catch(e){alert(e.error)}}
 async function render(i){
-const nexts={investigating:['identified'],identified:['monitoring','resolved'],monitoring:['resolved','investigating'],resolved:[]}[i.status];
+const nexts={investigating:['identified'],identified:['monitoring','resolved'],monitoring:['resolved'],resolved:[]}[i.status];
 $('detail').innerHTML=`<div class="card"><h3><span class="sev ${i.severity}">${i.severity}</span> ${esc(i.title)} <span class="t">[${i.status}]</span></h3>
 <div class="t">Services: ${esc(i.service.join(', '))} · Next update due: ${i.nextUpdateDue||'—'} ${i.overdue?'<span class="od">OVERDUE</span>':''}</div>
 <div class="row"><div>IC<input id="r_ic" value="${esc(i.roles.ic)}"></div><div>Comms<input id="r_comms" value="${esc(i.roles.comms)}"></div><div>Scribe<input id="r_scribe" value="${esc(i.roles.scribe)}"></div></div>
